@@ -1,0 +1,15 @@
+.DS_Store
+*.jks
+*.keystore
+key.properties
+*.p8
+*.p12
+.env
+build/
+*.pem
+*.mobileprovision
+*.cer
+google-services.json
+GoogleService-Info.plist
+*service-account*.json
+.kotlin/

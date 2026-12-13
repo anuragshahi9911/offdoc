@@ -1,0 +1,136 @@
+# Builds, checks and packages OffDoc for Windows (a Windows build needs a Windows machine).
+# Runs by hand or from release.yml. Nothing is signed or published:
+# the artifacts are an unsigned MSIX (for the Microsoft Store, which signs it), an Inno Setup
+# installer and a plain zip, plus a screenshot of the app and the test logs.
+name: Windows
+
+on:
+  workflow_dispatch:
+  # Called by release.yml with the release's build number.
+  workflow_call:
+    inputs:
+      build:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}-${{ inputs.build || 'push' }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    # Only ever runs on this repository's main branch, never on a fork or another branch.
+    if: github.repository == 'anuragshahi9911/offdoc' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: apps/mobile
+    env:
+      OFFDOC_VCPKG_INSTALLED: ${{ github.workspace }}\vcpkg_installed
+      APP_VERSION: 2.0.2
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.0
+          channel: stable
+          cache: true
+
+      # qpdf (PDF engine), linked statically into OffDoc.exe.
+      - name: Cache qpdf
+        id: qpdf-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}\vcpkg_installed
+          key: qpdf-x64-windows-static-md-v1
+      - name: Build qpdf
+        if: steps.qpdf-cache.outputs.cache-hit != 'true'
+        working-directory: ${{ github.workspace }}
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install qpdf:x64-windows-static-md --x-install-root="$env:OFFDOC_VCPKG_INSTALLED"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: qpdf libraries
+        run: Get-ChildItem "$env:OFFDOC_VCPKG_INSTALLED\x64-windows-static-md\lib" -Filter *.lib | Select-Object Name, Length
+
+      - name: Packages
+        run: flutter pub get --enforce-lockfile
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Unit tests
+        run: flutter test
+
+      - name: Release build (obfuscated, symbols kept apart)
+        run: flutter build windows --release --obfuscate --split-debug-info=build\symbols --dart-define=OFFDOC_VERSION=$env:APP_VERSION --build-name=$env:APP_VERSION --build-number=${{ inputs.build || github.run_number }}
+
+      - name: Starts and draws
+        run: |
+          $exe = "build\windows\x64\runner\Release\OffDoc.exe"
+          $p = Start-Process -FilePath $exe -PassThru
+          Start-Sleep -Seconds 20
+          if ($p.HasExited) { Write-Error "OffDoc.exe exited with code $($p.ExitCode)"; exit 1 }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          New-Item -ItemType Directory -Force build\ci | Out-Null
+          $bmp.Save("build\ci\windows-screenshot.png")
+          Write-Host "OffDoc.exe running (pid $($p.Id)), window title: $((Get-Process -Id $p.Id).MainWindowTitle)"
+          Stop-Process -Id $p.Id
+
+      - name: Integration tests (engines and screens)
+        continue-on-error: true
+        run: |
+          New-Item -ItemType Directory -Force build\ci | Out-Null
+          $failed = 0
+          foreach ($t in 'engines_test','more_engines_test','screens_test','viewers_test','locked_inbox_test') {
+            flutter test "integration_test\$t.dart" -d windows *>&1 | Tee-Object -FilePath "build\ci\$t.log"
+            if ($LASTEXITCODE -ne 0) { $failed++ }
+          }
+          if ($failed -gt 0) { exit 1 }
+
+      - name: Zip
+        run: |
+          New-Item -ItemType Directory -Force build\dist | Out-Null
+          Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath "build\dist\OffDoc-$env:APP_VERSION-windows-x64.zip" -Force
+
+      - name: Installer (Inno Setup)
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /Qp "/DAppVersion=$env:APP_VERSION" "/DSourceDir=$PWD\build\windows\x64\runner\Release" windows\packaging\offdoc.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Copy-Item build\windows\installer\*.exe build\dist\
+
+      - name: MSIX (unsigned, for the Microsoft Store)
+        run: |
+          $sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\makeappx.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          $stage = "build\msix"
+          Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+          Copy-Item -Recurse build\windows\x64\runner\Release $stage
+          Copy-Item -Recurse windows\packaging\Assets "$stage\Assets"
+          (Get-Content windows\packaging\AppxManifest.xml -Raw) `
+            -replace '__VERSION__', "$env:APP_VERSION.0" `
+            -replace '__IDENTITY_NAME__', 'SlothtechSolutions.OffDoc' `
+            -replace '__PUBLISHER__', 'CN=Slothtech Solutions' | Set-Content "$stage\AppxManifest.xml" -Encoding utf8
+          & $sdk.FullName pack /o /d $stage /p "build\dist\OffDoc-$env:APP_VERSION-x64.msix"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: offdoc-windows
+          path: |
+            apps/mobile/build/dist/
+            apps/mobile/build/ci/
+          if-no-files-found: error
+      # Debug symbols are not uploaded: artifacts of a public repository are downloadable by anyone.

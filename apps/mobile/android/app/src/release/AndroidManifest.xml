@@ -1,0 +1,16 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- No internet: OffDoc works fully offline, and Android enforces it. Libraries (ML Kit, Play
+         services) merge INTERNET in; it is removed here so nothing in the app can send data anywhere.
+         The background-removal model is downloaded by Google Play services itself, not by OffDoc.
+         Debug and profile builds keep INTERNET for the Flutter tool. Media permissions are removed too: the system pickers hand over only the files you choose. -->
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove"/>
+    <!-- Scanning uses the phone's own camera app (it returns the photo), so OffDoc needs no camera permission. -->
+    <uses-permission android:name="android.permission.CAMERA" tools:node="remove"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" tools:node="remove"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" tools:node="remove"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" tools:node="remove"/>
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove"/>
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove"/>
+</manifest>

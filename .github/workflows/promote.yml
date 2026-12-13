@@ -1,0 +1,49 @@
+# Promote a build that testers already have (Play internal track) to another track, usually production.
+# Actions → Promote → Run workflow → version code (the build number) and release notes. Nothing is rebuilt.
+name: Promote
+
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Build number (Android versionCode) already uploaded to Google Play
+        required: true
+        type: string
+      track:
+        description: Track to release it on (production, beta, alpha)
+        type: string
+        default: production
+      notes:
+        description: Release notes (en-US, at most 500 characters)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: promote
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    # Only ever runs on this repository's main branch, never on a fork or another branch.
+    if: github.repository == 'anuragshahi9911/offdoc' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Google sign-in (keyless)
+        id: google
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher
+      - name: Promote on Google Play
+        env:
+          GOOGLE_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
+          NOTES: ${{ inputs.notes }}
+        run: scripts/play-promote.sh "${{ inputs.build }}" "${{ inputs.track }}" "$NOTES"

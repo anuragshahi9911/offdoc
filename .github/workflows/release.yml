@@ -1,0 +1,215 @@
+# Release OffDoc on every platform from GitHub alone, no laptop needed:
+#   Actions → Release → Run workflow → build number (higher than the last one).
+#
+# - Android: signed .aab and 64-bit ARM .apk (website), upload key from secrets; the .aab is uploaded
+#   to the Google Play internal testing track by the offdoc-play-publisher service account, signed in
+#   keylessly through Workload Identity Federation (no Google key stored anywhere).
+# - iOS: built and uploaded to TestFlight with the App Store Connect API key (cloud-managed signing).
+# - Mac App Store: built and uploaded to TestFlight the same way.
+# - macOS: Developer ID signed, notarized and stapled (.dmg), checked by Gatekeeper.
+# - Windows: built, tested and packaged by windows.yml (installer, MSIX for the Microsoft Store).
+# - Website: the .apk, .dmg and Windows installer published to slothtechsolutions.com/downloads/offdoc/
+#   through an AWS role (GitHub OIDC, no AWS keys stored).
+# Store submissions (App Review, Play production) stay a deliberate step: see README.md.
+#
+# Secrets (Settings → Secrets → Actions): ASC_KEY_P8, ASC_KEY_ID, ASC_ISSUER_ID, APPLE_TEAM_ID,
+# GCP_WIF_PROVIDER, GCP_SERVICE_ACCOUNT, AWS_RELEASE_ROLE_ARN,
+# MAC_DEVID_P12_BASE64, MAC_DEVID_P12_PASSWORD, ANDROID_UPLOAD_JKS_BASE64, ANDROID_STORE_PASSWORD,
+# ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Build number (must be higher than the last one uploaded)
+        required: true
+        type: string
+      publish:
+        description: Publish the downloads to slothtechsolutions.com
+        type: boolean
+        default: true
+      play_track:
+        description: Google Play track to upload the bundle to (internal, alpha, beta) or "none"
+        type: string
+        default: internal
+      windows:
+        description: Build Windows (off until the Microsoft Store developer account is approved)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  APP_VERSION_NAME: 2.0.2
+
+jobs:
+  android:
+    # Only ever runs on this repository's main branch, never on a fork or another branch.
+    if: github.repository == 'anuragshahi9911/offdoc' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+      - uses: jdx/mise-action@v2
+      - name: Upload key
+        env:
+          JKS: ${{ secrets.ANDROID_UPLOAD_JKS_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$JKS" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$RUNNER_TEMP/upload.jks" "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > "$RUNNER_TEMP/key.properties"
+          echo "OFFDOC_KEYSTORE_PROPERTIES=$RUNNER_TEMP/key.properties" >> "$GITHUB_ENV"
+      - name: Build (signed .aab + .apk, no INTERNET permission)
+        env: { BUILDS_OUT: '${{ runner.temp }}/out' }
+        run: scripts/build-app.sh android "${{ inputs.build }}"
+      - uses: actions/upload-artifact@v4
+        with: { name: offdoc-android, path: '${{ runner.temp }}/out/*', if-no-files-found: error }
+      # Debug symbols stay on the runner: artifacts of a public repository are downloadable by anyone.
+      - name: Google sign-in (keyless)
+        if: inputs.play_track != 'none'
+        id: google
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher
+      - name: Upload to Google Play (${{ inputs.play_track }} track)
+        if: inputs.play_track != 'none'
+        env: { GOOGLE_ACCESS_TOKEN: '${{ steps.google.outputs.access_token }}' }
+        run: scripts/play-upload.sh "${{ runner.temp }}/out/OffDoc-$APP_VERSION_NAME-${{ inputs.build }}.aab" "${{ inputs.play_track }}"
+
+  ios:
+    # Only ever runs on this repository's main branch, never on a fork or another branch.
+    if: github.repository == 'anuragshahi9911/offdoc' && github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Newest Xcode
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"; xcodebuild -version
+      - uses: jdx/mise-action@v2
+      - name: App Store Connect key
+        env: { P8: '${{ secrets.ASC_KEY_P8 }}' }
+        run: |
+          printf '%s' "$P8" > "$RUNNER_TEMP/AuthKey.p8"
+          echo "ASC_KEY_PATH=$RUNNER_TEMP/AuthKey.p8" >> "$GITHUB_ENV"
+      - name: Build and upload to TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: scripts/build-app.sh ios "${{ inputs.build }}"
+
+  macos:
+    # Only ever runs on this repository's main branch, never on a fork or another branch.
+    if: github.repository == 'anuragshahi9911/offdoc' && github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Newest Xcode
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"; xcodebuild -version
+      - uses: jdx/mise-action@v2
+      - name: Signing keychain (Developer ID) and App Store Connect key
+        env:
+          P12: ${{ secrets.MAC_DEVID_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.MAC_DEVID_P12_PASSWORD }}
+          P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          KEYS="$HOME/workstation/personal/offdoc-keys/developer-id"; mkdir -p "$KEYS"
+          openssl rand -hex 24 > "$KEYS/keychain-password"
+          KCPW="$(cat "$KEYS/keychain-password")"
+          echo "$P12" | base64 -d > "$RUNNER_TEMP/devid.p12"
+          security create-keychain -p "$KCPW" offdoc-signing.keychain-db
+          security set-keychain-settings -lut 7200 offdoc-signing.keychain-db
+          security unlock-keychain -p "$KCPW" offdoc-signing.keychain-db
+          security import "$RUNNER_TEMP/devid.p12" -k offdoc-signing.keychain-db -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KCPW" offdoc-signing.keychain-db >/dev/null
+          security list-keychains -d user -s offdoc-signing.keychain-db $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/devid.p12"
+          printf '%s' "$P8" > "$RUNNER_TEMP/AuthKey.p8"
+          echo "ASC_KEY_PATH=$RUNNER_TEMP/AuthKey.p8" >> "$GITHUB_ENV"
+      - name: Build, sign, notarize, staple, Gatekeeper check
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          DESKTOP_OUT: ${{ runner.temp }}/out
+        run: scripts/build-app.sh macos "${{ inputs.build }}"
+      - uses: actions/upload-artifact@v4
+        with: { name: offdoc-macos, path: '${{ runner.temp }}/out/*.dmg', if-no-files-found: error }
+      - name: Remove the signing keychain
+        if: always()
+        run: security delete-keychain offdoc-signing.keychain-db || true
+
+  macos-store:
+    # Only ever runs on this repository's main branch, never on a fork or another branch.
+    if: github.repository == 'anuragshahi9911/offdoc' && github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Newest Xcode
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"; xcodebuild -version
+      - uses: jdx/mise-action@v2
+      - name: App Store Connect key
+        env: { P8: '${{ secrets.ASC_KEY_P8 }}' }
+        run: |
+          printf '%s' "$P8" > "$RUNNER_TEMP/AuthKey.p8"
+          echo "ASC_KEY_PATH=$RUNNER_TEMP/AuthKey.p8" >> "$GITHUB_ENV"
+      - name: Build and upload to TestFlight (Mac App Store)
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: scripts/build-app.sh macos-store "${{ inputs.build }}"
+
+  windows:
+    if: github.repository == 'anuragshahi9911/offdoc' && github.ref == 'refs/heads/main' && (inputs.windows)
+    uses: ./.github/workflows/windows.yml
+    with:
+      build: ${{ inputs.build }}
+
+  publish:
+    # Publishes what was built: Android and Mac always, Windows only when it was built and passed.
+    if: always() && github.repository == 'anuragshahi9911/offdoc' && github.ref == 'refs/heads/main' && (inputs.publish && needs.android.result == 'success' && needs.macos.result == 'success' && needs.windows.result != 'failure')
+    needs: [android, macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: dl }
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_RELEASE_ROLE_ARN }}
+          aws-region: ap-south-1
+      - name: Publish to slothtechsolutions.com/downloads/offdoc/
+        env: { FC_PROFILE: env }
+        run: |
+          B="${{ inputs.build }}"; V="$APP_VERSION_NAME"
+          FILES=(dl/offdoc-android/OffDoc-$V-$B.apk dl/offdoc-macos/OffDoc-$V-$B-macOS.dmg)
+          if ls dl/offdoc-windows/dist/OffDoc-Setup-*.exe >/dev/null 2>&1; then
+            cp dl/offdoc-windows/dist/OffDoc-Setup-*.exe "OffDoc-$V-$B-Windows-Setup.exe"; FILES+=("OffDoc-$V-$B-Windows-Setup.exe")
+          fi
+          scripts/publish-downloads.sh offdoc "${FILES[@]}"
+          for f in OffDoc-Android.apk OffDoc-macOS.dmg OffDoc-Windows-Setup.exe; do
+            curl -sfI "https://www.slothtechsolutions.com/downloads/offdoc/$f" | head -1
+          done

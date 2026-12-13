@@ -1,0 +1,41 @@
+OffDoc Source-Available License (Read-Only, No AI Training)
+
+Copyright (c) 2026 Slothtech Solutions Private Limited. All rights reserved.
+
+This repository is published so that people can see how OffDoc is built and verify that it keeps
+files on the device. It is not open source.
+
+1. What you may do
+   You may view and read the source code, documentation and other material in this repository
+   ("the Material") on GitHub or in a copy made only for that purpose, for personal study and for
+   reviewing OffDoc's privacy and security. Security concerns can be reported privately by email.
+
+2. What you may not do
+   Without prior written permission from Slothtech Solutions Private Limited, you may not:
+   a. copy, reproduce, modify, translate or create derivative works of the Material, in whole or
+      in part, including in your own software, products, services, articles or courses;
+   b. distribute, publish, sublicense, sell, rent or otherwise make the Material available to others,
+      except by linking to this repository;
+   c. build, sign, publish or distribute an app from the Material, or use the OffDoc name, logo,
+      screenshots or store listings;
+   d. use the Material, in whole or in part, to train, fine-tune, evaluate, benchmark, ground or
+      otherwise develop any machine learning or artificial intelligence model or system, including
+      large language models and code-generation tools, or include it in any dataset for those purposes;
+   e. scrape, crawl or bulk-download the Material for any of the purposes in (a) to (d).
+
+3. Third-party components
+   Third-party libraries and assets referenced or included keep their own licences. This licence
+   does not restrict your rights under those licences to the third-party components themselves.
+
+4. No contributions
+   This repository does not accept issues, pull requests, patches or other contributions.
+
+5. No warranty
+   The Material is provided "as is", without warranty of any kind. Slothtech Solutions Private
+   Limited is not liable for any claim, damages or other liability arising from it.
+
+6. Termination
+   Any use outside this licence ends your permission to view the Material under it, and may
+   infringe copyright.
+
+Permission requests: support@slothtechsolutions.com
